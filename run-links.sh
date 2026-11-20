@@ -3,14 +3,14 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-# Compila (rápido se já estiver buildado) e executa o exportador de links.
+# Builds (fast if already built) and runs the link exporter.
 go build -o savelinks ./cmd/savelinks
 
-# Exporta APENAS as mensagens que são links do Saved Messages para um .txt.
-# O formato é o mesmo do processtelegram, então o arquivo gerado também serve
-# de fonte de IDs para o deletesaved:
+# Exports ONLY the link messages from Saved Messages to a .txt.
+# The format is the same as processtelegram, so the generated file also serves
+# as a source of IDs for deletesaved:
 #
-#   ./run-links.sh                        # gera saved_links.txt
-#   ./run-links.sh --out outros.txt       # usa outro arquivo de saída
+#   ./run-links.sh                        # generates saved_links.txt
+#   ./run-links.sh --out other.txt       # uses another output file
 #
 ./savelinks --out saved_links.txt "$@"

@@ -3,13 +3,13 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-# Compila (rápido se já estiver buildado) e importa um arquivo exportado do
-# Telegram para o Notion. Pega NOTION_TOKEN e NOTION_DATABASE_ID do .env.
+# Builds (fast if already built) and imports a file exported from Telegram
+# into Notion. Reads NOTION_TOKEN and NOTION_DATABASE_ID from .env.
 #
-#   # 1ª vez: crie a database e copie o ID pro .env
+#   # first time: create the database and copy the ID into .env
 #   ./run-notion.sh -create-under <PAGE_ID>
 #
-#   # importa (retoma de onde parou via checkpoint <in>.notion-done)
+#   # import (resumes where it left off via the <in>.notion-done checkpoint)
 #   ./run-notion.sh -in saved_messages.txt
 #   ./run-notion.sh -in saved_links.txt
 #

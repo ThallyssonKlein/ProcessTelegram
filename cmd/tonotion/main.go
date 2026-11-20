@@ -1,26 +1,26 @@
-// Command tonotion importa os itens exportados do Telegram (saved_messages.txt
-// ou saved_links.txt, mesmo formato) para uma database do Notion.
+// Command tonotion imports the items exported from Telegram (saved_messages.txt
+// or saved_links.txt, same format) into a Notion database.
 //
-// A escrita no Notion é o gargalo: a API tem um teto de ~3 requisições/segundo
-// por integração. Então usamos um pool de workers para sobrepor a latência das
-// requisições, mas TODOS compartilham um rate limiter global que respeita esse
-// teto, e cada requisição faz retry com backoff honrando o header Retry-After
-// nos 429. Um arquivo de checkpoint (<in>.notion-done) guarda os IDs já criados,
-// então re-rodar o comando retoma de onde parou sem duplicar.
+// Writing to Notion is the bottleneck: the API caps at ~3 requests/second
+// per integration. So we use a worker pool to overlap request latency,
+// but ALL workers share a global rate limiter that respects that cap, and
+// each request retries with backoff honoring the Retry-After header on 429s.
+// A checkpoint file (<in>.notion-done) stores the IDs already created, so
+// re-running the command resumes where it left off without duplicating.
 //
-// Uso:
+// Usage:
 //
-//	# 1ª vez: cria a database com o schema certo e imprime o ID
+//	# first time: creates the database with the right schema and prints its ID
 //	./tonotion -create-under <PAGE_ID>
 //
-//	# importa (pega o token e a db do .env, ou passe por flag)
+//	# import (takes the token and db from .env, or pass them via flags)
 //	./tonotion -in saved_messages.txt
 //	./tonotion -in saved_links.txt
 //
-// Variáveis de ambiente (.env):
+// Environment variables (.env):
 //
-//	NOTION_TOKEN        token da integração (https://www.notion.so/my-integrations)
-//	NOTION_DATABASE_ID  id da database de destino (ou use a flag -db)
+//	NOTION_TOKEN        integration token (https://www.notion.so/my-integrations)
+//	NOTION_DATABASE_ID  id of the target database (or use the -db flag)
 package main
 
 import (
@@ -48,30 +48,30 @@ import (
 const (
 	notionAPI     = "https://api.notion.com/v1"
 	notionVersion = "2022-06-28"
-	// Limite de caracteres de um rich_text/title no Notion.
+	// Character limit of a rich_text/title in Notion.
 	notionTextLimit = 2000
-	// Limite de blocos filhos por requisição de criação de página.
+	// Limit of child blocks per page-creation request.
 	notionMaxChildren = 100
 )
 
 func main() {
 	var (
-		in          = flag.String("in", "saved_messages.txt", "arquivo de entrada (formato do processtelegram)")
-		dbID        = flag.String("db", "", "id da database do Notion (default: env NOTION_DATABASE_ID)")
-		workers     = flag.Int("workers", 5, "workers paralelos (o rate limiter global é quem limita a taxa real)")
-		rps         = flag.Float64("rps", 3, "requisições por segundo (teto da API do Notion ~= 3)")
-		maxRetries  = flag.Int("retries", 6, "tentativas por página em caso de 429/5xx")
-		createUnder = flag.String("create-under", "", "id de uma page: cria a database com o schema, imprime o id e sai")
-		envFile     = flag.String("env", ".env", "arquivo .env com as credenciais")
+		in          = flag.String("in", "saved_messages.txt", "input file (processtelegram format)")
+		dbID        = flag.String("db", "", "Notion database id (default: env NOTION_DATABASE_ID)")
+		workers     = flag.Int("workers", 5, "parallel workers (the global rate limiter sets the real rate)")
+		rps         = flag.Float64("rps", 3, "requests per second (Notion API cap ~= 3)")
+		maxRetries  = flag.Int("retries", 6, "attempts per page on 429/5xx")
+		createUnder = flag.String("create-under", "", "id of a page: creates the database with the schema, prints the id and exits")
+		envFile     = flag.String("env", ".env", ".env file with credentials")
 	)
 	flag.Parse()
 
 	if err := godotenv.Load(*envFile); err != nil && !os.IsNotExist(err) {
-		log.Fatalf("lendo %s: %v", *envFile, err)
+		log.Fatalf("reading %s: %v", *envFile, err)
 	}
 	token := os.Getenv("NOTION_TOKEN")
 	if token == "" {
-		log.Fatal("defina NOTION_TOKEN (https://www.notion.so/my-integrations)")
+		log.Fatal("set NOTION_TOKEN (https://www.notion.so/my-integrations)")
 	}
 
 	c := &client{
@@ -82,13 +82,13 @@ func main() {
 	}
 	ctx := context.Background()
 
-	// Modo utilitário: cria a database e sai.
+	// Utility mode: creates the database and exits.
 	if *createUnder != "" {
 		id, err := c.createDatabase(ctx, *createUnder)
 		if err != nil {
-			log.Fatalf("criando database: %v", err)
+			log.Fatalf("creating database: %v", err)
 		}
-		fmt.Printf("database criada: %s\n\nAdicione ao .env:\n  NOTION_DATABASE_ID=%s\n", id, id)
+		fmt.Printf("database created: %s\n\nAdd to .env:\n  NOTION_DATABASE_ID=%s\n", id, id)
 		return
 	}
 
@@ -97,7 +97,7 @@ func main() {
 		database = os.Getenv("NOTION_DATABASE_ID")
 	}
 	if database == "" {
-		log.Fatal("defina NOTION_DATABASE_ID (ou -db), ou rode com -create-under <PAGE_ID> primeiro")
+		log.Fatal("set NOTION_DATABASE_ID (or -db), or run with -create-under <PAGE_ID> first")
 	}
 
 	if err := run(ctx, c, database, *in, *workers); err != nil {
@@ -106,40 +106,40 @@ func main() {
 }
 
 func run(ctx context.Context, c *client, database, inPath string, workers int) error {
-	// Descobre os nomes das propriedades da database pelos seus tipos, então o
-	// mesmo script funciona independente de como o usuário nomeou as colunas.
+	// Discovers the database property names by their types, so the
+	// same script works regardless of how the user named the columns.
 	schema, err := c.databaseSchema(ctx, database)
 	if err != nil {
-		return fmt.Errorf("lendo schema da database: %w", err)
+		return fmt.Errorf("reading database schema: %w", err)
 	}
 	if schema.title == "" {
-		return errors.New("a database não tem propriedade do tipo title")
+		return errors.New("the database has no property of type title")
 	}
 	log.Printf("schema: title=%q date=%q number=%q url=%q select=%q",
 		schema.title, schema.date, schema.number, schema.url, schema.selectp)
 
 	items, err := parseFile(inPath)
 	if err != nil {
-		return fmt.Errorf("lendo %s: %w", inPath, err)
+		return fmt.Errorf("reading %s: %w", inPath, err)
 	}
-	log.Printf("%d itens em %s", len(items), inPath)
+	log.Printf("%d items in %s", len(items), inPath)
 
-	// Checkpoint: pula os que já foram criados em execuções anteriores.
+	// Checkpoint: skips the ones already created in previous runs.
 	donePath := inPath + ".notion-done"
 	done, err := loadDone(donePath)
 	if err != nil {
-		return fmt.Errorf("lendo checkpoint: %w", err)
+		return fmt.Errorf("reading checkpoint: %w", err)
 	}
 	doneFile, err := os.OpenFile(donePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
-		return fmt.Errorf("abrindo checkpoint: %w", err)
+		return fmt.Errorf("opening checkpoint: %w", err)
 	}
 	defer doneFile.Close()
 
 	source := sourceName(inPath)
 
 	var (
-		mu             sync.Mutex // protege doneFile + contadores
+		mu             sync.Mutex // protects doneFile + counters
 		created, fails int
 		skipped        int
 	)
@@ -152,7 +152,7 @@ func run(ctx context.Context, c *client, database, inPath string, workers int) e
 			defer wg.Done()
 			for it := range jobs {
 				if err := c.createPage(ctx, database, schema, source, it); err != nil {
-					log.Printf("[msg %d] FALHA: %v", it.id, err)
+					log.Printf("[msg %d] FAILED: %v", it.id, err)
 					mu.Lock()
 					fails++
 					mu.Unlock()
@@ -164,7 +164,7 @@ func run(ctx context.Context, c *client, database, inPath string, workers int) e
 				n := created
 				mu.Unlock()
 				if n%100 == 0 {
-					log.Printf("progresso: %d criados", n)
+					log.Printf("progress: %d created", n)
 				}
 			}
 		}()
@@ -180,14 +180,14 @@ func run(ctx context.Context, c *client, database, inPath string, workers int) e
 	close(jobs)
 	wg.Wait()
 
-	log.Printf("concluído: %d criados, %d já existiam (pulados), %d falhas", created, skipped, fails)
+	log.Printf("done: %d created, %d already existed (skipped), %d failures", created, skipped, fails)
 	if fails > 0 {
-		return fmt.Errorf("%d falhas — rode de novo para retomar (o checkpoint pula os já criados)", fails)
+		return fmt.Errorf("%d failures — run again to resume (the checkpoint skips the ones already created)", fails)
 	}
 	return nil
 }
 
-// --- Parsing do arquivo de entrada ---
+// --- Input file parsing ---
 
 type msgItem struct {
 	id   int
@@ -223,7 +223,7 @@ func parseFile(path string) ([]msgItem, error) {
 	}
 
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024) // linhas longas (URLs)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024) // long lines (URLs)
 	for sc.Scan() {
 		line := sc.Text()
 		if m := headerRe.FindStringSubmatch(line); m != nil {
@@ -250,7 +250,7 @@ func firstURL(s string) string {
 	return urlRe.FindString(s)
 }
 
-// firstLine devolve a primeira linha não-vazia, para servir de título.
+// firstLine returns the first non-empty line, to serve as the title.
 func firstLine(s string) string {
 	for _, ln := range strings.Split(s, "\n") {
 		ln = strings.TrimSpace(ln)
@@ -299,7 +299,7 @@ func loadDone(path string) (map[int]bool, error) {
 	return done, sc.Err()
 }
 
-// --- Cliente Notion ---
+// --- Notion client ---
 
 type client struct {
 	token      string
@@ -308,7 +308,7 @@ type client struct {
 	maxRetries int
 }
 
-// do faz uma requisição respeitando o rate limiter e com retry em 429/5xx.
+// do makes a request honoring the rate limiter and retrying on 429/5xx.
 func (c *client) do(ctx context.Context, method, path string, body any) ([]byte, error) {
 	var payload []byte
 	if body != nil {
@@ -358,11 +358,11 @@ func (c *client) do(ctx context.Context, method, path string, body any) ([]byte,
 			lastErr = fmt.Errorf("%d: %s", resp.StatusCode, snippet(respBody))
 			sleep(ctx, backoff(attempt))
 		default:
-			// 4xx (exceto 429): erro do request, não adianta repetir.
+			// 4xx (except 429): request error, retrying is pointless.
 			return nil, fmt.Errorf("%s %s: %d: %s", method, path, resp.StatusCode, snippet(respBody))
 		}
 	}
-	return nil, fmt.Errorf("esgotou tentativas: %w", lastErr)
+	return nil, fmt.Errorf("retries exhausted: %w", lastErr)
 }
 
 func backoff(attempt int) time.Duration {
@@ -387,7 +387,7 @@ func snippet(b []byte) string {
 	return truncateRunes(s, 300)
 }
 
-// schema mapeia tipo -> nome da propriedade na database.
+// schema maps type -> property name in the database.
 type schema struct {
 	title   string
 	date    string
@@ -494,7 +494,7 @@ func (c *client) createPage(ctx context.Context, dbID string, s schema, source s
 	return err
 }
 
-// textObj monta um objeto rich_text a partir de uma string (já truncada).
+// textObj builds a rich_text object from a string (already truncated).
 func textObj(content string) map[string]any {
 	return map[string]any{
 		"type": "text",
@@ -502,8 +502,8 @@ func textObj(content string) map[string]any {
 	}
 }
 
-// textBlocks quebra o texto completo em parágrafos de até notionTextLimit
-// caracteres, preservando tudo no corpo da página (o título é só um resumo).
+// textBlocks splits the full text into paragraphs of up to notionTextLimit
+// characters, preserving everything in the page body (the title is just a summary).
 func textBlocks(text string) []any {
 	r := []rune(text)
 	var blocks []any

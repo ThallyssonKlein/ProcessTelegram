@@ -3,9 +3,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-# Compila (rápido se já estiver buildado) e executa.
+# Builds (fast if already built) and runs.
 go build -o processtelegram .
 
-# Lê credenciais do .env automaticamente.
-# Na 1ª vez o Telegram manda um código no app — digite quando pedir.
+# Reads credentials from .env automatically.
+# The first time, Telegram sends a code to the app — type it when prompted.
 ./processtelegram --out saved_messages.txt --workers 8 "$@"

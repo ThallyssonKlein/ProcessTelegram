@@ -1,10 +1,10 @@
-// Command processtelegram lê todas as mensagens do seu "Saved Messages"
-// (peer self) via MTProto, filtra apenas as de texto puro e grava num .txt.
+// Command processtelegram reads all messages from your "Saved Messages"
+// (self peer) via MTProto, keeps only plain-text ones and writes them to a .txt.
 //
-// A leitura do histórico é sequencial e limitada por rate limit / floodwait
-// (é aí que os limites da API do Telegram pesam). O processamento de cada
-// mensagem roda em paralelo num pool de workers, e a escrita preserva a
-// ordem original.
+// Reading the history is sequential and bound by rate limit / floodwait
+// (that is where the Telegram API limits bite). Per-message processing
+// runs in parallel in a worker pool, and the output preserves the original
+// order.
 package main
 
 import (
@@ -34,30 +34,30 @@ import (
 
 func main() {
 	var (
-		out     = flag.String("out", "saved_messages.txt", "arquivo de saída")
-		workers = flag.Int("workers", 8, "número de workers paralelos para processar as mensagens")
-		batch   = flag.Int("batch", 100, "mensagens por página na leitura (máx 100)")
-		sessionFile = flag.String("session", "session.json", "arquivo de sessão (mantém o login)")
-		envFile     = flag.String("env", ".env", "arquivo .env com as credenciais")
+		out     = flag.String("out", "saved_messages.txt", "output file")
+		workers = flag.Int("workers", 8, "number of parallel workers to process messages")
+		batch   = flag.Int("batch", 100, "messages per page when reading (max 100)")
+		sessionFile = flag.String("session", "session.json", "session file (keeps you logged in)")
+		envFile     = flag.String("env", ".env", ".env file with credentials")
 	)
 	flag.Parse()
 
-	// Carrega o .env se existir; variáveis já definidas no ambiente têm precedência.
+	// Load .env if it exists; variables already set in the environment take precedence.
 	if err := godotenv.Load(*envFile); err != nil && !os.IsNotExist(err) {
-		log.Fatalf("lendo %s: %v", *envFile, err)
+		log.Fatalf("reading %s: %v", *envFile, err)
 	}
 
 	apiID, err := strconv.Atoi(os.Getenv("TG_API_ID"))
 	if err != nil {
-		log.Fatal("defina TG_API_ID (pegue em https://my.telegram.org)")
+		log.Fatal("set TG_API_ID (get it at https://my.telegram.org)")
 	}
 	apiHash := os.Getenv("TG_API_HASH")
 	if apiHash == "" {
-		log.Fatal("defina TG_API_HASH (pegue em https://my.telegram.org)")
+		log.Fatal("set TG_API_HASH (get it at https://my.telegram.org)")
 	}
 	phone := os.Getenv("TG_PHONE")
 	if phone == "" {
-		log.Fatal("defina TG_PHONE (ex: +5511999998888)")
+		log.Fatal("set TG_PHONE (e.g. +5511999998888)")
 	}
 
 	ctx := context.Background()
@@ -70,15 +70,15 @@ func run(ctx context.Context, apiID int, apiHash, phone, sessionPath, outPath st
 	client := telegram.NewClient(apiID, apiHash, telegram.Options{
 		SessionStorage: &sessionStorageFile{Path: sessionPath},
 		Middlewares: []telegram.Middleware{
-			// Espera automaticamente quando o Telegram devolve FLOOD_WAIT.
+			// Automatically waits when Telegram returns FLOOD_WAIT.
 			floodwait.NewSimpleWaiter(),
-			// Teto de segurança: ~10 req/s com burst pequeno.
+			// Safety cap: ~10 req/s with a small burst.
 			ratelimit.New(rate.Every(time.Millisecond*100), 5),
 		},
 	})
 
 	return client.Run(ctx, func(ctx context.Context) error {
-		// Login (só pede código/senha na primeira vez; depois usa a sessão).
+		// Login (only asks for code/password the first time; afterwards uses the session).
 		flow := auth.NewFlow(termAuth{phone: phone}, auth.SendCodeOptions{})
 		if err := client.Auth().IfNecessary(ctx, flow); err != nil {
 			return fmt.Errorf("auth: %w", err)
@@ -86,7 +86,7 @@ func run(ctx context.Context, apiID int, apiHash, phone, sessionPath, outPath st
 
 		api := client.API()
 
-		// 1) Leitura sequencial e rate-limited do histórico do Saved Messages.
+		// 1) Sequential, rate-limited read of the Saved Messages history.
 		type item struct {
 			idx  int
 			id   int
@@ -95,7 +95,7 @@ func run(ctx context.Context, apiID int, apiHash, phone, sessionPath, outPath st
 		}
 		var items []item
 
-		log.Println("lendo Saved Messages...")
+		log.Println("reading Saved Messages...")
 		iter := query.Messages(api).
 			GetHistory(&tg.InputPeerSelf{}).
 			BatchSize(batch).
@@ -105,9 +105,9 @@ func run(ctx context.Context, apiID int, apiHash, phone, sessionPath, outPath st
 		for iter.Next(ctx) {
 			m, ok := iter.Value().Msg.(*tg.Message)
 			if !ok {
-				continue // mensagens de serviço, etc.
+				continue // service messages, etc.
 			}
-			// "só texto mesmo": sem mídia e com conteúdo não-vazio.
+			// "plain text only": no media and non-empty content.
 			if m.Media != nil {
 				continue
 			}
@@ -123,12 +123,12 @@ func run(ctx context.Context, apiID int, apiHash, phone, sessionPath, outPath st
 			i++
 		}
 		if err := iter.Err(); err != nil {
-			return fmt.Errorf("lendo histórico: %w", err)
+			return fmt.Errorf("reading history: %w", err)
 		}
-		log.Printf("%d mensagens de texto encontradas", len(items))
+		log.Printf("%d text messages found", len(items))
 
-		// 2) Processamento em paralelo (pool de workers).
-		//    processText é o ponto onde você pluga trabalho pesado por mensagem.
+		// 2) Parallel processing (worker pool).
+		//    processText is where you plug in heavy per-message work.
 		results := make([]item, len(items))
 		jobs := make(chan int)
 		var wg sync.WaitGroup
@@ -139,7 +139,7 @@ func run(ctx context.Context, apiID int, apiHash, phone, sessionPath, outPath st
 				for k := range jobs {
 					it := items[k]
 					it.text = processText(it.text)
-					results[k] = it // índice fixo => ordem preservada
+					results[k] = it // fixed index => order preserved
 				}
 			}()
 		}
@@ -149,7 +149,7 @@ func run(ctx context.Context, apiID int, apiHash, phone, sessionPath, outPath st
 		close(jobs)
 		wg.Wait()
 
-		// 3) Escrita na ordem original (mais recente -> mais antiga, como o Telegram devolve).
+		// 3) Write in the original order (newest -> oldest, as Telegram returns it).
 		sort.SliceStable(results, func(a, b int) bool { return results[a].idx < results[b].idx })
 
 		f, err := os.Create(outPath)
@@ -165,18 +165,18 @@ func run(ctx context.Context, apiID int, apiHash, phone, sessionPath, outPath st
 				it.id, it.date.Format("2006-01-02 15:04:05"), it.text)
 		}
 
-		log.Printf("gravado em %s", outPath)
+		log.Printf("written to %s", outPath)
 		return nil
 	})
 }
 
-// processText é onde entra o trabalho paralelo por mensagem.
-// Por padrão é identidade; troque por tradução, limpeza, chamada de API, etc.
+// processText is where the parallel per-message work goes.
+// By default it is the identity; swap it for translation, cleanup, API calls, etc.
 func processText(s string) string {
 	return s
 }
 
-// --- Autenticação via terminal ---
+// --- Terminal authentication ---
 
 type termAuth struct {
 	phone string
@@ -185,14 +185,14 @@ type termAuth struct {
 func (a termAuth) Phone(_ context.Context) (string, error) { return a.phone, nil }
 
 func (a termAuth) Password(_ context.Context) (string, error) {
-	fmt.Print("Senha 2FA (deixe vazio se não tiver): ")
+	fmt.Print("2FA password (leave empty if none): ")
 	var p string
 	fmt.Scanln(&p)
 	return strings.TrimSpace(p), nil
 }
 
 func (a termAuth) Code(_ context.Context, _ *tg.AuthSentCode) (string, error) {
-	fmt.Print("Código recebido no Telegram: ")
+	fmt.Print("Code received on Telegram: ")
 	var c string
 	fmt.Scanln(&c)
 	return strings.TrimSpace(c), nil
@@ -203,8 +203,8 @@ func (a termAuth) AcceptTermsOfService(_ context.Context, _ tg.HelpTermsOfServic
 }
 
 func (a termAuth) SignUp(_ context.Context) (auth.UserInfo, error) {
-	return auth.UserInfo{}, fmt.Errorf("conta não registrada")
+	return auth.UserInfo{}, fmt.Errorf("account not registered")
 }
 
-// sessionStorageFile persiste a sessão em disco para não relogar toda hora.
+// sessionStorageFile persists the session on disk so you do not log in every time.
 type sessionStorageFile = session.FileStorage

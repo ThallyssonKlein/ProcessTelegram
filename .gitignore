@@ -1,8 +1,8 @@
-# Credenciais e sessão — nunca commitar
+# Credentials and session — never commit
 .env
 session.json
 
-# Binário e saída
+# Binaries and output
 /processtelegram
 /savelinks
 /savemedia
@@ -13,5 +13,5 @@ saved_links.txt
 /tonotion
 *.notion-done
 
-# Mídias baixadas do Saved Messages
+# Media downloaded from Saved Messages
 /media/

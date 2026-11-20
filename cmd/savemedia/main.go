@@ -1,16 +1,16 @@
-// Command savemedia lê o seu "Saved Messages" (peer self) e baixa TODAS as
-// mídias e arquivos (fotos, vídeos, áudios, documentos) para uma pasta local,
-// sempre na maior qualidade disponível (o maior PhotoSize das fotos e o
-// documento original, sem recompressão).
+// Command savemedia reads your "Saved Messages" (self peer) and downloads ALL
+// media and files (photos, videos, audio, documents) to a local folder,
+// always in the highest available quality (the largest PhotoSize for photos and
+// the original document, without recompression).
 //
-// A leitura do histórico é sequencial e rate-limited (é aí que os limites da
-// API do Telegram pesam); os downloads rodam num pool de workers em paralelo,
-// e cada arquivo grande é baixado em várias threads. Todo o tráfego passa pelos
-// middlewares de floodwait + ratelimit, então o paralelismo respeita o teto da
-// API. Re-rodar o comando pula os arquivos que já existem com o tamanho certo.
+// Reading the history is sequential and rate-limited (that is where the
+// Telegram API limits bite); downloads run in a parallel worker pool, and each
+// large file is downloaded in several threads. All traffic goes through the
+// floodwait + ratelimit middlewares, so the parallelism respects the API cap.
+// Re-running the command skips files that already exist with the right size.
 //
-//	./savemedia                         # baixa para ./media
-//	./savemedia --out fotos --workers 6 # outra pasta, mais workers
+//	./savemedia                         # downloads to ./media
+//	./savemedia --out photos --workers 6 # another folder, more workers
 package main
 
 import (
@@ -41,30 +41,30 @@ import (
 
 func main() {
 	var (
-		out         = flag.String("out", "media", "pasta de saída para as mídias")
-		workers     = flag.Int("workers", 4, "arquivos baixados em paralelo")
-		threads     = flag.Int("threads", 4, "threads por arquivo (para arquivos grandes)")
-		batch       = flag.Int("batch", 100, "mensagens por página na leitura (máx 100)")
-		sessionFile = flag.String("session", "session.json", "arquivo de sessão (mantém o login)")
-		envFile     = flag.String("env", ".env", "arquivo .env com as credenciais")
+		out         = flag.String("out", "media", "output folder for the media")
+		workers     = flag.Int("workers", 4, "files downloaded in parallel")
+		threads     = flag.Int("threads", 4, "threads per file (for large files)")
+		batch       = flag.Int("batch", 100, "messages per page when reading (max 100)")
+		sessionFile = flag.String("session", "session.json", "session file (keeps you logged in)")
+		envFile     = flag.String("env", ".env", ".env file with credentials")
 	)
 	flag.Parse()
 
 	if err := godotenv.Load(*envFile); err != nil && !os.IsNotExist(err) {
-		log.Fatalf("lendo %s: %v", *envFile, err)
+		log.Fatalf("reading %s: %v", *envFile, err)
 	}
 
 	apiID, err := strconv.Atoi(os.Getenv("TG_API_ID"))
 	if err != nil {
-		log.Fatal("defina TG_API_ID (pegue em https://my.telegram.org)")
+		log.Fatal("set TG_API_ID (get it at https://my.telegram.org)")
 	}
 	apiHash := os.Getenv("TG_API_HASH")
 	if apiHash == "" {
-		log.Fatal("defina TG_API_HASH (pegue em https://my.telegram.org)")
+		log.Fatal("set TG_API_HASH (get it at https://my.telegram.org)")
 	}
 	phone := os.Getenv("TG_PHONE")
 	if phone == "" {
-		log.Fatal("defina TG_PHONE (ex: +5511999998888)")
+		log.Fatal("set TG_PHONE (e.g. +5511999998888)")
 	}
 
 	ctx := context.Background()
@@ -73,29 +73,29 @@ func main() {
 	}
 }
 
-// mediaJob descreve um arquivo a baixar: de onde vem, para onde vai e o tamanho
-// esperado (usado para pular downloads já completos).
+// mediaJob describes a file to download: where it comes from, where it goes and
+// the expected size (used to skip already-complete downloads).
 type mediaJob struct {
 	msgID int
 	date  time.Time
 	loc   tg.InputFileLocationClass
-	name  string // nome final do arquivo (já com prefixo do msg id)
-	size  int64  // tamanho esperado em bytes (0 = desconhecido)
-	kind  string // "foto", "documento", etc. — só para log
-	dir   string // subpasta por tipo: "fotos", "videos", "documentos", ...
+	name  string // final file name (already prefixed with the msg id)
+	size  int64  // expected size in bytes (0 = unknown)
+	kind  string // "photo", "document", etc. — for logging only
+	dir   string // per-type subfolder: "photos", "videos", "documents", ...
 }
 
 func run(ctx context.Context, apiID int, apiHash, phone, sessionPath, outDir string, workers, threads, batch int) error {
 	if err := os.MkdirAll(outDir, 0755); err != nil {
-		return fmt.Errorf("criando pasta %s: %w", outDir, err)
+		return fmt.Errorf("creating folder %s: %w", outDir, err)
 	}
 
 	client := telegram.NewClient(apiID, apiHash, telegram.Options{
 		SessionStorage: &sessionStorageFile{Path: sessionPath},
 		Middlewares: []telegram.Middleware{
-			// Espera automaticamente quando o Telegram devolve FLOOD_WAIT.
+			// Automatically waits when Telegram returns FLOOD_WAIT.
 			floodwait.NewSimpleWaiter(),
-			// Teto de segurança: ~10 req/s com burst pequeno.
+			// Safety cap: ~10 req/s with a small burst.
 			ratelimit.New(rate.Every(time.Millisecond*100), 5),
 		},
 	})
@@ -107,9 +107,9 @@ func run(ctx context.Context, apiID int, apiHash, phone, sessionPath, outDir str
 		}
 		api := client.API()
 
-		// 1) Varredura sequencial e rate-limited do histórico, montando a lista
-		//    de jobs. Não faz download aqui — só coleta os locais das mídias.
-		log.Println("lendo Saved Messages (procurando mídias)...")
+		// 1) Sequential, rate-limited scan of the history, building the job
+		//    list. No download happens here — it only collects the media locations.
+		log.Println("reading Saved Messages (looking for media)...")
 		iter := query.Messages(api).
 			GetHistory(&tg.InputPeerSelf{}).
 			BatchSize(batch).
@@ -120,7 +120,7 @@ func run(ctx context.Context, apiID int, apiHash, phone, sessionPath, outDir str
 		for iter.Next(ctx) {
 			scanned++
 			if scanned%500 == 0 {
-				log.Printf("  ...%d mensagens varridas, %d mídias até agora", scanned, len(jobs))
+				log.Printf("  ...%d messages scanned, %d media so far", scanned, len(jobs))
 			}
 			m, ok := iter.Value().Msg.(*tg.Message)
 			if !ok || m.Media == nil {
@@ -131,22 +131,22 @@ func run(ctx context.Context, apiID int, apiHash, phone, sessionPath, outDir str
 			}
 		}
 		if err := iter.Err(); err != nil {
-			return fmt.Errorf("lendo histórico: %w", err)
+			return fmt.Errorf("reading history: %w", err)
 		}
-		log.Printf("varredura concluída: %d mensagens, %d mídias para baixar", scanned, len(jobs))
+		log.Printf("scan complete: %d messages, %d media to download", scanned, len(jobs))
 		if len(jobs) == 0 {
 			return nil
 		}
 
-		// 2) Download em paralelo (pool de workers). O middleware de ratelimit
-		//    garante que o paralelismo não estoure o teto da API do Telegram.
+		// 2) Parallel download (worker pool). The ratelimit middleware
+		//    ensures the parallelism does not blow past the Telegram API cap.
 		dl := downloader.NewDownloader()
 		var (
 			downloaded int64
 			skipped    int64
 			failed     int64
 			bytesGot   int64
-			nextIdx    int64 // contador só para numerar os logs (X/N)
+			nextIdx    int64 // counter only to number the logs (X/N)
 		)
 		total := len(jobs)
 
@@ -161,33 +161,33 @@ func run(ctx context.Context, apiID int, apiHash, phone, sessionPath, outDir str
 					dir := filepath.Join(outDir, j.dir)
 					if err := os.MkdirAll(dir, 0755); err != nil {
 						atomic.AddInt64(&failed, 1)
-						log.Printf("[%d/%d] FALHA ao criar %s: %v", n, total, dir, err)
+						log.Printf("[%d/%d] FAILED to create %s: %v", n, total, dir, err)
 						continue
 					}
 					rel := filepath.Join(j.dir, j.name)
 					path := filepath.Join(dir, j.name)
 
-					// Pula se já existe com o tamanho esperado (retomada).
+					// Skip if it already exists with the expected size (resume).
 					if fi, err := os.Stat(path); err == nil && (j.size == 0 || fi.Size() == j.size) {
 						atomic.AddInt64(&skipped, 1)
-						log.Printf("[%d/%d] pulando (já existe) msg %d -> %s", n, total, j.msgID, rel)
+						log.Printf("[%d/%d] skipping (already exists) msg %d -> %s", n, total, j.msgID, rel)
 						continue
 					}
 
-					log.Printf("[%d/%d] baixando msg %d (%s, %s) -> %s",
+					log.Printf("[%d/%d] downloading msg %d (%s, %s) -> %s",
 						n, total, j.msgID, j.kind, humanSize(j.size), rel)
 					start := time.Now()
 
 					tmp := path + ".part"
 					if _, err := dl.Download(api, j.loc).WithThreads(threads).ToPath(ctx, tmp); err != nil {
 						atomic.AddInt64(&failed, 1)
-						log.Printf("[%d/%d] FALHA msg %d (%s): %v", n, total, j.msgID, rel, err)
+						log.Printf("[%d/%d] FAILED msg %d (%s): %v", n, total, j.msgID, rel, err)
 						os.Remove(tmp)
 						continue
 					}
 					if err := os.Rename(tmp, path); err != nil {
 						atomic.AddInt64(&failed, 1)
-						log.Printf("[%d/%d] FALHA ao finalizar %s: %v", n, total, rel, err)
+						log.Printf("[%d/%d] FAILED to finalize %s: %v", n, total, rel, err)
 						os.Remove(tmp)
 						continue
 					}
@@ -198,7 +198,7 @@ func run(ctx context.Context, apiID int, apiHash, phone, sessionPath, outDir str
 					}
 					atomic.AddInt64(&bytesGot, got)
 					done := atomic.AddInt64(&downloaded, 1)
-					log.Printf("[%d/%d] OK msg %d -> %s (%s em %s) | %d baixados",
+					log.Printf("[%d/%d] OK msg %d -> %s (%s in %s) | %d downloaded",
 						n, total, j.msgID, rel, humanSize(got), time.Since(start).Round(time.Millisecond), done)
 				}
 			}(w)
@@ -210,18 +210,18 @@ func run(ctx context.Context, apiID int, apiHash, phone, sessionPath, outDir str
 		close(jobsCh)
 		wg.Wait()
 
-		log.Printf("concluído: %d baixados, %d pulados (já existiam), %d falhas | total %s em %s",
+		log.Printf("done: %d downloaded, %d skipped (already existed), %d failures | total %s in %s",
 			downloaded, skipped, failed, humanSize(bytesGot), outDir)
 		if failed > 0 {
-			return fmt.Errorf("%d downloads falharam — rode de novo para retomar (pula os já baixados)", failed)
+			return fmt.Errorf("%d downloads failed — run again to resume (skips the ones already downloaded)", failed)
 		}
 		return nil
 	})
 }
 
-// jobFromMedia extrai o local de download, o nome do arquivo e o tamanho de uma
-// mensagem com mídia. Retorna ok=false para tipos sem arquivo baixável
-// (ex.: webpage, geo, contato).
+// jobFromMedia extracts the download location, file name and size from a
+// message with media. Returns ok=false for types without a downloadable file
+// (e.g. webpage, geo, contact).
 func jobFromMedia(m *tg.Message) (mediaJob, bool) {
 	date := time.Unix(int64(m.Date), 0)
 	switch media := m.Media.(type) {
@@ -238,7 +238,7 @@ func jobFromMedia(m *tg.Message) (mediaJob, bool) {
 		return mediaJob{
 			msgID: m.ID, date: date,
 			loc:  p.AsInputPhotoFileLocation(thumb),
-			name: name, size: size, kind: "foto", dir: "fotos",
+			name: name, size: size, kind: "photo", dir: "photos",
 		}, true
 
 	case *tg.MessageMediaDocument:
@@ -250,15 +250,15 @@ func jobFromMedia(m *tg.Message) (mediaJob, bool) {
 		kind := documentKind(d)
 		return mediaJob{
 			msgID: m.ID, date: date,
-			loc:  d.AsInputDocumentFileLocation(""), // "" = arquivo original, sem thumb
+			loc:  d.AsInputDocumentFileLocation(""), // "" = original file, no thumb
 			name: name, size: d.Size, kind: kind, dir: dirForKind(kind),
 		}, true
 	}
 	return mediaJob{}, false
 }
 
-// largestPhotoSize escolhe o maior tamanho disponível de uma foto (maior área),
-// que é a "qualidade máxima". Ignora os thumbs stripped/cached embutidos.
+// largestPhotoSize picks the largest available size of a photo (largest area),
+// which is the "maximum quality". It ignores the embedded stripped/cached thumbs.
 func largestPhotoSize(p *tg.Photo) (thumbType string, size int64) {
 	bestArea := -1
 	for _, s := range p.Sizes {
@@ -277,14 +277,14 @@ func largestPhotoSize(p *tg.Photo) (thumbType string, size int64) {
 			if area := v.W * v.H; area > bestArea {
 				bestArea, thumbType, size = area, v.Type, int64(mx)
 			}
-		// PhotoStrippedSize / PhotoCachedSize são previews minúsculos: ignora.
+		// PhotoStrippedSize / PhotoCachedSize are tiny previews: ignored.
 		}
 	}
 	return thumbType, size
 }
 
-// documentName monta um nome de arquivo único e legível: prefixa com o msg id
-// (para não colidir e facilitar rastrear) e usa o nome original se houver.
+// documentName builds a unique, readable file name: prefixed with the msg id
+// (to avoid collisions and make tracing easy) and using the original name if any.
 func documentName(msgID int, d *tg.Document) string {
 	orig := ""
 	for _, a := range d.Attributes {
@@ -300,36 +300,36 @@ func documentName(msgID int, d *tg.Document) string {
 	return fmt.Sprintf("%d_%s", msgID, sanitize(orig))
 }
 
-// documentKind dá um rótulo curto para o log conforme os atributos do documento.
+// documentKind gives a short label for the log based on the document attributes.
 func documentKind(d *tg.Document) string {
 	for _, a := range d.Attributes {
 		switch a.(type) {
 		case *tg.DocumentAttributeVideo:
-			return "vídeo"
+			return "video"
 		case *tg.DocumentAttributeAudio:
-			return "áudio"
+			return "audio"
 		case *tg.DocumentAttributeSticker:
 			return "sticker"
 		case *tg.DocumentAttributeImageSize:
-			return "imagem"
+			return "image"
 		}
 	}
-	return "documento"
+	return "document"
 }
 
-// dirForKind mapeia o rótulo do tipo para o nome da subpasta de saída.
+// dirForKind maps the kind label to the output subfolder name.
 func dirForKind(kind string) string {
 	switch kind {
-	case "vídeo":
+	case "video":
 		return "videos"
-	case "áudio":
+	case "audio":
 		return "audios"
 	case "sticker":
 		return "stickers"
-	case "imagem":
-		return "imagens"
+	case "image":
+		return "images"
 	default:
-		return "documentos"
+		return "documents"
 	}
 }
 
@@ -361,12 +361,12 @@ func extFromMime(mime string) string {
 	return ".bin"
 }
 
-// sanitize troca separadores de caminho por "_" para não escapar da pasta.
+// sanitize replaces path separators with "_" so the name cannot escape the folder.
 func sanitize(name string) string {
 	name = strings.TrimSpace(name)
 	name = strings.NewReplacer("/", "_", "\\", "_", "\x00", "").Replace(name)
 	if name == "" || name == "." || name == ".." {
-		return "arquivo"
+		return "file"
 	}
 	return name
 }
@@ -387,7 +387,7 @@ func humanSize(n int64) string {
 	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
-// --- Autenticação via terminal (igual aos outros comandos) ---
+// --- Terminal authentication (same as the other commands) ---
 
 type termAuth struct {
 	phone string
@@ -396,14 +396,14 @@ type termAuth struct {
 func (a termAuth) Phone(_ context.Context) (string, error) { return a.phone, nil }
 
 func (a termAuth) Password(_ context.Context) (string, error) {
-	fmt.Print("Senha 2FA (deixe vazio se não tiver): ")
+	fmt.Print("2FA password (leave empty if none): ")
 	var p string
 	fmt.Scanln(&p)
 	return strings.TrimSpace(p), nil
 }
 
 func (a termAuth) Code(_ context.Context, _ *tg.AuthSentCode) (string, error) {
-	fmt.Print("Código recebido no Telegram: ")
+	fmt.Print("Code received on Telegram: ")
 	var c string
 	fmt.Scanln(&c)
 	return strings.TrimSpace(c), nil
@@ -414,7 +414,7 @@ func (a termAuth) AcceptTermsOfService(_ context.Context, _ tg.HelpTermsOfServic
 }
 
 func (a termAuth) SignUp(_ context.Context) (auth.UserInfo, error) {
-	return auth.UserInfo{}, fmt.Errorf("conta não registrada")
+	return auth.UserInfo{}, fmt.Errorf("account not registered")
 }
 
 type sessionStorageFile = session.FileStorage
