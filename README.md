@@ -134,3 +134,7 @@ go build -o savemedia   ./cmd/savemedia
 go build -o deletemedia ./cmd/deletemedia
 go vet ./...
 ```
+
+## 📄 License
+
+Released under the [MIT License](LICENSE).
